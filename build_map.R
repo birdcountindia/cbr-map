@@ -134,17 +134,59 @@ js_logic <- "
     var dashboard = L.control({position: 'topleft'});
     dashboard.onAdd = function (map) {
       var div = L.DomUtil.create('div', 'stats-dashboard');
-      div.innerHTML = 
-        '<div class=\"stat-item\"><div class=\"stat-value\" id=\"dash-campuses\">--</div><div class=\"stat-label\">Campuses</div></div>' +
-        '<div class=\"stat-item\"><div class=\"stat-value\" id=\"dash-states\">--</div><div class=\"stat-label\">States + UTs</div></div>';
+      div.innerHTML =
+        '<div class=\"stat-item\"><div class=\"stat-value\" id=\"dash-campuses\">--</div><div class=\"stat-label\" id=\"dash-campuses-label\">Campuses</div></div>' +
+        '<div class=\"stat-item\"><div class=\"stat-value\" id=\"dash-states\">--</div><div class=\"stat-label\">States + UTs</div></div>' +
+        '<div class=\"stat-updated\" id=\"dash-updated\"></div>';
       return div;
     };
     dashboard.addTo(map);
 
     // 2. FETCH DATA
     var baseUrl = 'https://raw.githubusercontent.com/birdcountindia/cbr-map/main/';
-    fetch(baseUrl + 'no_of_campuses.txt').then(r => r.text()).then(t => { document.getElementById('dash-campuses').innerText = t.trim(); });
-    fetch(baseUrl + 'no_of_states.txt').then(r => r.text()).then(t => { document.getElementById('dash-states').innerText = t.trim() + ' out of 36'; });
+
+    // Last updated: last_update.txt is rewritten by the pipeline on every data push,
+    // e.g. '2026-12-17 06:02:29.97' (IST). Parsed by hand so the browser's time zone
+    // doesn't shift it.
+    fetch(baseUrl + 'last_update.txt', {cache: 'no-store'}).then(r => r.text()).then(function (t) {
+      var m = t.trim().match(/^(\\d{4})-(\\d{2})-(\\d{2})[ T](\\d{2}):(\\d{2})/);
+      if (!m) return;
+      var mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2] - 1];
+      // Two lines: 'Updated 17 Dec 2026' / '06:02 IST'
+      document.getElementById('dash-updated').innerHTML =
+        'Updated ' + (+m[3]) + ' ' + mon + ' ' + m[1] + '<br>' + m[4] + ':' + m[5] + ' IST';
+    }).catch(function () {});
+
+    // Dashboard numbers follow the selected view, counted from the same data
+    // as the markers on screen:
+    //   all           - every campus, dark green
+    //   registered    - registered but not participating, red
+    //   participating - participating campuses, blue
+    var VIEW_STYLE = {
+      all:           { color: '#1b5e20', label: 'Campuses' },
+      registered:    { color: '#e74c3c', label: 'Registered' },
+      participating: { color: '#2f80ed', label: 'Participating' }
+    };
+    var viewCounts = null;
+    function countView(features) {
+      var states = {};
+      features.forEach(function (f) {
+        var s = String(f.properties.state || '').trim().toLowerCase();
+        if (s) states[s] = true;
+      });
+      return { campuses: features.length, states: Object.keys(states).length };
+    }
+    function updateDashboard(view) {
+      var st = VIEW_STYLE[view];
+      var elC = document.getElementById('dash-campuses');
+      var elS = document.getElementById('dash-states');
+      document.getElementById('dash-campuses-label').innerText = st.label;
+      elC.style.color = st.color;
+      elS.style.color = st.color;
+      if (!viewCounts) return;
+      elC.innerText = viewCounts[view].campuses;
+      elS.innerText = viewCounts[view].states + ' out of 36';
+    }
 
     // 3. CAMPUS MARKERS
     // Red  = registered (campuses.json, all campuses)
@@ -185,6 +227,7 @@ js_logic <- "
 
     function showView(view) {
       currentView = view;
+      updateDashboard(view);
       if (!layers.blue) return;
       [layers.redAll, layers.redOnly, layers.blue].forEach(function (lyr) { map.removeLayer(lyr); });
       if (view === 'all')           { layers.redOnly.addTo(map); layers.blue.addTo(map); }
@@ -221,6 +264,11 @@ js_logic <- "
       layers.redAll  = makeLayer(campuses, markerIcon);
       layers.redOnly = makeLayer(campuses, markerIcon, function (f) { return !f.properties.participating; });
       layers.blue    = makeLayer(participating, markerBlueIcon);
+      viewCounts = {
+        all:           countView(campuses.features),
+        registered:    countView(campuses.features.filter(function (f) { return !f.properties.participating; })),
+        participating: countView(participating.features)
+      };
       showView(currentView);
     });
   }
@@ -302,7 +350,9 @@ map_shell <- leaflet(options = leafletOptions(
       .stat-item { margin-bottom: 8px; text-align: center; border-bottom: 1px solid #eee; padding-bottom: 4px; }
       .stat-item:last-child { border-bottom: none; margin-bottom: 0; }
       .stat-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: #666; margin-top: -2px; }
-      .stat-value { font-size: 26px; font-weight: 800; color: #e74c3c; line-height: 1.0; }
+      .stat-value { font-size: 26px; font-weight: 800; color: #1b5e20; line-height: 1.0; transition: color .15s ease; }
+      .stat-updated { font-size: 9px; color: #888; text-align: center; margin-top: 4px; line-height: 1.3; white-space: nowrap; }
+      .stat-updated:empty { display: none; }
       @media (max-width: 600px) {
         /* Stats box + filters side by side, filters stacked vertically */
         .leaflet-top.leaflet-left { display: flex; flex-direction: row; align-items: flex-start; }
